@@ -18,6 +18,7 @@ export function englishStrings() {
   add(/\(\s*[A-Za-z:]+\s*,\s*"([A-Z][^"]*)"\s*\)/g, rust); // (Panel::X, "Label")
   add(/\(\s*Some\("[^"]*"\)\s*,\s*"([A-Z][^"]*)"\s*\)/g, rust);
   add(/Message::Flow\([^;]*?"([A-Z][^"]*…)"\)/g, rust);
+  add(/\(\s*"([A-Z][^"]*)"\s*,\s*"[^"]*"\s*,\s*[A-Za-z(!]/g, rust); // menu items ("Label", "Ctrl+X", action)
   add(/plural\(\s*lang\s*,[^,]+,\s*"([^"]+)"/g, rust);
   add(/plural\(\s*lang\s*,[^,]+,\s*"[^"]+"\s*,\s*"([^"]+)"/g, rust);
   add(/\(\s*"[^"]*"\s*,\s*"[^"]*"\s*,\s*"([A-Z][^"]*)"\s*,\s*"[^"]*"\s*\)/g, rust); // sticker shapes
@@ -33,6 +34,7 @@ export function englishStrings() {
   for (const m of catalog.matchAll(/name: "([^"]+)"/g)) if (!/[؀-ۿ]/.test(m[1])) keys.add(m[1]);
   for (const m of read("core/ops.js").matchAll(/label: "([^"]+)"/g)) keys.add(m[1]);
   // Default names the engine gives tracks and media.
+  for (const k of ["File", "Edit", "Clip", "View", "Help"]) keys.add(k); // menu bar names (passed through a variable)
   for (const k of ["Audio {0}", "Video {0}", "Text {0}", "Captions", "Stickers", "Adjustment", "Sticker {0}", "Voice: {0}", "Voice ({0})", "Game & effects ({0})", "Music ({0})"]) keys.add(k);
   // Codec names are the same everywhere.
   for (const k of ["H.264 (MP4)", "HEVC (MP4)", "AV1 (MP4)", "ProRes (MOV)", "LUT: {0}"]) keys.delete(k);

@@ -215,6 +215,14 @@ pub enum Message {
     FlowDone(Result<Value, String>),
     Looks(String, Result<Value, String>),
     CancelFlow,
+    OpenMenu(Option<&'static str>),
+    /// A menu bar item: close the menu, then do it.
+    MenuPick(Box<Message>),
+    Shortcuts(bool),
+    ToggleSection(&'static str),
+    PlayReady(u64, Result<(f64, Value, Value), String>),
+    /// `--do=bench`: time 20 property edits (the work behind each slider step).
+    Bench,
     Monitor(Option<Size>),
     UiScale(Option<f32>),
     CopyLook,
@@ -439,13 +447,19 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        match self.update_inner(message) {
+        let started = profiling().then(Instant::now);
+        let name = profiling().then(|| format!("{message:?}").chars().take(60).collect::<String>());
+        let task = match self.update_inner(message) {
             Ok(task) => task,
             Err(e) => {
                 self.fail(e);
                 Task::none()
             }
+        };
+        if let (Some(at), Some(name)) = (started, name) {
+            slow("update", at, &name);
         }
+        task
     }
 
     fn update_inner(&mut self, message: Message) -> Result<Task<Message>, String> {
@@ -685,15 +699,37 @@ impl App {
                     ed.playback = None;
                     ed.frame = None;
                     ed.still_wanted += 1;
+                } else if ed.starting_play.is_some() {
+                    ed.starting_play = None; // pressed again before it started: stay paused
                 } else if !ed.p.clips.is_empty() {
                     if ed.playhead >= ed.p.duration() - 0.05 {
                         ed.playhead = 0.0;
                     }
-                    let project = ed.with_proxies();
-                    let video = engine.call("exporter.previewStream", &json!([project, { "from": ed.playhead, "width": 960, "kind": "video" }]), false)?;
-                    let rate = playback::output_rate().unwrap_or(48000);
-                    let audio = engine.call("exporter.previewStream", &json!([project, { "from": ed.playhead, "kind": "audio", "rate": rate }]), false)?;
-                    ed.playback = Some(playback::Playback::start(&tools, ed.playhead, &video, &audio)?);
+                    // The preview plans are built on a worker thread, so pressing Play never stalls the UI.
+                    let (project, from, revision) = (ed.with_proxies(), ed.playhead, ed.still_wanted);
+                    ed.starting_play = Some(revision);
+                    return Ok(jobs.spawn(
+                        "play",
+                        move |e| {
+                            let rate = playback::output_rate().unwrap_or(48000); // asks the sound device: ~20 ms, so not on the UI thread
+                            let video = e.call("exporter.previewStream", &json!([project, { "from": from, "width": 960, "kind": "video" }]), false)?;
+                            let audio = e.call("exporter.previewStream", &json!([project, { "from": from, "kind": "audio", "rate": rate }]), false)?;
+                            Ok((from, video, audio))
+                        },
+                        move |r| Message::PlayReady(revision, r),
+                    ));
+                }
+            }
+            Message::PlayReady(revision, result) => {
+                jobs.end("play");
+                // Only if nothing changed meanwhile (an edit or a seek cancels the start).
+                if ed.starting_play.take() == Some(revision) && ed.still_wanted == revision {
+                    let (from, video, audio) = result?;
+                    let started = profiling().then(Instant::now);
+                    ed.playback = Some(playback::Playback::start(&tools, from, &video, &audio)?);
+                    if let Some(at) = started {
+                        slow("play: start ffmpeg + audio device", at, "");
+                    }
                 }
             }
             Message::Step(dt) => {
@@ -707,12 +743,7 @@ impl App {
                 if ed.selection.is_empty() {
                     ed.op(engine, "splitAt", vec![json!(t)], None)?;
                 } else {
-                    let mut p = ed.json.clone();
-                    for id in ed.selection.clone() {
-                        p = editor::project_of(&engine.call("ops.splitClip", &json!([p, id, t]), false)?);
-                    }
-                    let settled = engine.call("ops.settle", &json!([p]), false)?;
-                    ed.commit(settled, None);
+                    ed.op(engine, "splitClips", vec![json!(ed.selection), json!(t)], None)?;
                 }
             }
             Message::Delete(ripple) => {
@@ -749,13 +780,8 @@ impl App {
             Message::PasteLook => {
                 let look = ed.look_clipboard.clone().ok_or_else(|| t(lang, "Copy a clip's attributes first (Ctrl+Alt+C).").to_string())?;
                 let ids: Vec<String> = ed.targets().into_iter().filter(|id| ed.p.clip(id).is_some_and(|c| c.media_id.is_some() || c.adjustment)).collect();
-                // One undo step for all of them.
-                let mut next = ed.json.clone();
-                for id in &ids {
-                    next = engine.call("ops.setClip", &json!([next, id, look]), false)?;
-                }
-                let settled = engine.call("ops.settle", &json!([next]), false)?;
-                ed.commit(settled, None);
+                // One undo step (and one trip into the engine) for all of them.
+                ed.op(engine, "setClips", vec![json!(ids), look], None)?;
                 toast = Some((i18n::plural(lang, ids.len(), "Attributes pasted to 1 clip", "Attributes pasted to {0} clips"), true));
             }
             Message::Paste(at) => {
@@ -855,6 +881,7 @@ impl App {
             }
             Message::Still(seq, result) => {
                 ed.still_busy = false;
+                ed.render_ms = ed.still_started.take().map(|at| at.elapsed().as_secs_f64() * 1000.0);
                 ed.still_seen = seq;
                 if let Ok(bytes) = result {
                     if seq <= ed.still_wanted {
@@ -939,6 +966,25 @@ impl App {
                 return Ok(jobs.spawn("flow", move |e| e.call(&format!("flows.{name}"), &Value::Array(all), true), Message::FlowDone));
             }
             Message::CancelFlow => jobs.cancel("flow"),
+            Message::OpenMenu(menu) => ed.open_menu = if ed.open_menu == menu { None } else { menu },
+            Message::MenuPick(action) => {
+                ed.open_menu = None;
+                return Ok(Task::done(*action));
+            }
+            Message::Shortcuts(on) => ed.shortcuts = on,
+            Message::ToggleSection(key) => {
+                if !ed.toggled.remove(key) {
+                    ed.toggled.insert(key);
+                }
+            }
+            Message::Bench => {
+                let id = ed.p.clips.first().map(|c| c.id.clone()).ok_or("no clips")?;
+                let at = Instant::now();
+                for i in 0..20 {
+                    ed.op(engine, "setClip", vec![json!(id), json!({ "opacity": 0.5 + i as f64 * 0.01 })], Some("bench"))?;
+                }
+                eprintln!("BENCH property edit {:.1} ms each ({} clips)", at.elapsed().as_secs_f64() * 1000.0 / 20.0, ed.p.clips.len());
+            }
             Message::RatioPick(w, h) => {
                 let (cw, ch) = ui::ratio_size(&ed.p.canvas, w, h);
                 ed.op(engine, "setCanvas", vec![json!({ "width": cw, "height": ch })], None)?;
@@ -1010,7 +1056,11 @@ impl App {
                     toast = Some((i18n::fill(t(lang, "Saved {0}"), &[saved["path"].as_str().unwrap_or_default().to_string()]), false));
                 }
             },
-            Message::CloseMenu => ed.menu = None,
+            Message::CloseMenu => {
+                ed.menu = None;
+                ed.open_menu = None;
+                ed.shortcuts = false;
+            }
             Message::Rename(name) => {
                 if !name.trim().is_empty() {
                     ed.op(engine, "rename", vec![json!(name.trim())], Some("rename"))?;
@@ -1126,8 +1176,16 @@ impl App {
             }
             return Task::none();
         }
+        let started = profiling().then(Instant::now);
         let saved = ed.autosave();
+        if let Some(at) = started {
+            slow("tick: autosave", at, "");
+        }
+        let started = profiling().then(Instant::now);
         let external = ed.check_external(&engine);
+        if let Some(at) = started {
+            slow("tick: outside-edit check", at, "");
+        }
         let still = want_still(ed, &jobs, &tmp);
         if let Err(e) = saved {
             self.fail(i18n::fill(t(self.lang, "Save failed: {0}"), &[e]));
@@ -1160,6 +1218,7 @@ impl App {
             Key::Named(Named::Home) => Message::Step(-1e9),
             Key::Named(Named::End) => Message::Step(1e9),
             Key::Named(Named::Escape) => Message::CloseMenu,
+            Key::Named(Named::F1) => Message::Shortcuts(true),
             Key::Character(c) => match (ctrl, mods.shift(), c.to_lowercase().as_str()) {
                 (true, false, "z") => Message::Undo,
                 (true, true, "z") | (true, _, "y") => Message::Redo,
@@ -1175,6 +1234,7 @@ impl App {
                 (false, false, "q") => Message::DeleteSide(true),
                 (false, false, "w") => Message::DeleteSide(false),
                 (false, false, "m") => Message::Marker(self.playhead()),
+                (false, true, "/") | (false, false, "?") => Message::Shortcuts(true),
                 (false, true, "z") => Message::Fit,
                 _ => return Task::none(),
             },
@@ -1198,9 +1258,16 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let playing = matches!(&self.screen, Screen::Editor(ed) if ed.playback.is_some());
+        // Wake up only as often as something needs it: smooth while playing, brisk while work is
+        // in progress, and once a second otherwise (to notice outside edits), so an idle app costs nothing.
+        let every = match &self.screen {
+            Screen::Editor(ed) if ed.playback.is_some() || ed.resume.is_some() || ed.starting_play.is_some() => 15,
+            Screen::Editor(ed) if ed.dirty || ed.busy.is_some() || ed.prep_busy || ed.still_busy || ed.looks_busy || (ed.still_seen != ed.still_wanted && !ed.p.clips.is_empty()) => 150,
+            _ if self.toast.is_some() || self.shot.is_some() || self.script.is_some() => 150,
+            _ => 1000,
+        };
         Subscription::batch([
-            iced::time::every(Duration::from_millis(if playing { 15 } else { 120 })).map(|_| Message::Tick),
+            iced::time::every(Duration::from_millis(every)).map(|_| Message::Tick),
             keyboard::listen().filter_map(|e| match e {
                 keyboard::Event::KeyPressed { key, physical_key, modifiers, .. } => Some(Message::Key(latin_key(&physical_key, key), modifiers)),
                 _ => None,
@@ -1210,7 +1277,12 @@ impl App {
     }
 
     fn view(&self) -> iced::Element<'_, Message> {
-        ui::view(self)
+        let started = profiling().then(Instant::now);
+        let view = ui::view(self);
+        if let Some(at) = started {
+            slow("view", at, "");
+        }
+        view
     }
 }
 
@@ -1366,6 +1438,7 @@ fn want_still(ed: &mut Editor, jobs: &Jobs, tmp_dir: &str) -> Task<Message> {
         return Task::none();
     }
     ed.still_busy = true;
+    ed.still_started = Some(Instant::now());
     let seq = ed.still_wanted;
     let project = ed.with_proxies();
     let t = ed.playhead.min((ed.p.duration() - 1.0 / ed.p.canvas.fps.max(1.0)).max(0.0));
@@ -1375,6 +1448,19 @@ fn want_still(ed: &mut Editor, jobs: &Jobs, tmp_dir: &str) -> Task<Message> {
         e.call("exporter.renderFrame", &json!([project, t, out, { "previewWidth": 1280 }]), false)?;
         std::fs::read(&out).map_err(|e| e.to_string())
     }, move |r| Message::Still(seq, r))
+}
+
+/// `CUTROOM_PROFILE=1`: log anything slower than half a frame to stderr.
+pub fn profiling() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUTROOM_PROFILE").is_some())
+}
+
+pub fn slow(what: &str, since: Instant, detail: &str) {
+    let ms = since.elapsed().as_secs_f64() * 1000.0;
+    if ms >= 8.0 {
+        eprintln!("SLOW {what} {ms:.1} ms {detail}");
+    }
 }
 
 fn arg(prefix: &str) -> Option<String> {
@@ -1403,6 +1489,7 @@ fn scripted(name: &str) -> Option<Message> {
         "sticker" => Message::Flow("addSticker", vec![json!({ "emoji": "🔥", "start": 1.0 })], "Adding the sticker…"),
         "split" => Message::Split,
         "copylook" => Message::CopyLook,
+        "bench" => Message::Bench,
         // An engine error on purpose, to check it reads in the chosen language.
         "bad-beats" => Message::Flow("beats", vec![json!("no-such-clip"), json!({})], "Finding the beats…"),
         "pastelook" => Message::PasteLook,
@@ -1434,11 +1521,14 @@ fn scripted(name: &str) -> Option<Message> {
         "add-title" => Message::Op("addTitle", vec![json!("lower-third"), json!({ "start": 0.5 })], None),
         "export" => Message::Export(ExportMsg::Open),
         "select" => Message::SelectAll,
-        "split" => Message::Split,
         "stems" => Message::Audio(AudioTool::Stems),
         "nomusic" => Message::Audio(AudioTool::NoMusic),
         "tracks" => Message::Audio(AudioTool::Tracks),
         "menu" => Message::Timeline(TlMsg::Menu { x: 700.0, y: 640.0, clip: None, t: 1.0 }),
+        "m-edit" => Message::OpenMenu(Some("Edit")),
+        "m-clip" => Message::OpenMenu(Some("Clip")),
+        "keys" => Message::Shortcuts(true),
+        "fold-crop" => Message::ToggleSection("Crop"),
         _ => {
             eprintln!("unknown --do step: {name}");
             return None;

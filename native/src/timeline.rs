@@ -3,7 +3,9 @@
 //! interaction: scrub, select, box-select, move (one clip or a group), trim,
 //! zoom and scroll. It never edits the project; it sends messages.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 
 use iced::mouse::{self, Button, Cursor, ScrollDelta};
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Program, Stroke, Text};
@@ -46,6 +48,9 @@ enum Drag {
 pub struct State {
     drag: Option<Drag>,
     mods: keyboard::Modifiers,
+    /// Everything but the playhead, kept between frames: playback only moves the playhead.
+    cache: canvas::Cache,
+    cache_key: Cell<u64>,
 }
 
 pub struct Timeline<'a> {
@@ -285,7 +290,65 @@ impl Program<Message> for Timeline<'_> {
     }
 
     fn draw(&self, state: &State, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, cursor: Cursor) -> Vec<Geometry> {
+        let started = crate::profiling().then(std::time::Instant::now);
+        let ed = self.ed;
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        (ed.revision, &ed.selection, ed.pps.to_bits(), ed.scroll.to_bits(), bounds.width.to_bits(), bounds.height.to_bits(), ed.lang, ed.waves.len(), ed.strips.len()).hash(&mut key);
+        let key = key.finish();
+        // While dragging, everything follows the mouse, so it is drawn fresh.
+        let base = if state.drag.is_some() || ed.drag_media.is_some() {
+            let mut f = Frame::new(renderer, bounds.size());
+            self.draw_base(&mut f, state, bounds, cursor);
+            f.into_geometry()
+        } else {
+            if state.cache_key.replace(key) != key {
+                state.cache.clear();
+            }
+            state.cache.draw(renderer, bounds.size(), |f| self.draw_base(f, state, bounds, cursor))
+        };
         let mut f = Frame::new(renderer, bounds.size());
+        let px = self.x(self.ed.playhead);
+        if px >= HEADER {
+            f.fill_rectangle(Point::new(px - 0.75, 0.0), Size::new(1.5, bounds.height), Color::from_rgb(0.96, 0.96, 0.97));
+            f.fill(&Path::new(|b| {
+                b.move_to(Point::new(px - 7.0, 2.0));
+                b.line_to(Point::new(px + 7.0, 2.0));
+                b.line_to(Point::new(px + 7.0, 11.0));
+                b.line_to(Point::new(px, 18.0));
+                b.line_to(Point::new(px - 7.0, 11.0));
+                b.close();
+            }), ACCENT);
+        }
+        if let Some(at) = started {
+            crate::slow("timeline draw", at, &format!("{} clips", self.ed.p.clips.len()));
+        }
+        vec![base, f.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: Cursor) -> mouse::Interaction {
+        match &state.drag {
+            Some(Drag::Move { .. }) => return mouse::Interaction::Grabbing,
+            Some(Drag::Trim { .. }) => return mouse::Interaction::ResizingHorizontally,
+            _ => {}
+        }
+        let Some(p) = cursor.position_in(bounds) else { return mouse::Interaction::default() };
+        if p.y < RULER && p.x > HEADER {
+            return mouse::Interaction::Text;
+        }
+        if p.x < HEADER {
+            return if p.x > HEADER - 8.0 - 72.0 { mouse::Interaction::Pointer } else { mouse::Interaction::default() };
+        }
+        match self.clip_at(p) {
+            Some((_, r)) if p.x - r.x < EDGE || r.x + r.width - p.x < EDGE => mouse::Interaction::ResizingHorizontally,
+            Some(_) => mouse::Interaction::Grab,
+            None => mouse::Interaction::default(),
+        }
+    }
+}
+
+impl Timeline<'_> {
+    /// Everything but the playhead: tracks, clips, ruler, headers and drag overlays.
+    fn draw_base(&self, f: &mut Frame, state: &State, bounds: Rectangle, cursor: Cursor) {
         let w = bounds.width;
         f.fill_rectangle(Point::ORIGIN, bounds.size(), BG2);
         let fps = self.ed.p.canvas.fps;
@@ -320,7 +383,7 @@ impl Program<Message> for Timeline<'_> {
                 if r.x > w || r.x + r.width < HEADER {
                     continue;
                 }
-                self.draw_clip(&mut f, &c, row, r, sel.contains(c.id.as_str()), moving.contains(&c.id), w);
+                self.draw_clip(f, &c, row, r, sel.contains(c.id.as_str()), moving.contains(&c.id), w);
             }
         }
 
@@ -415,43 +478,8 @@ impl Program<Message> for Timeline<'_> {
             // Not centered: centered right-to-left text is laid out in an infinite box (Arabic would land at x = ∞).
             f.fill_text(Text { content: msg.into(), position: Point::new(HEADER + 28.0, bounds.height / 2.0 - 8.0), color: MUTED, size: Pixels(13.0), ..Text::default() });
         }
-        let px = self.x(self.ed.playhead);
-        if px >= HEADER {
-            f.fill_rectangle(Point::new(px - 0.75, 0.0), Size::new(1.5, bounds.height), Color::from_rgb(0.96, 0.96, 0.97));
-            f.fill(&Path::new(|b| {
-                b.move_to(Point::new(px - 7.0, 2.0));
-                b.line_to(Point::new(px + 7.0, 2.0));
-                b.line_to(Point::new(px + 7.0, 11.0));
-                b.line_to(Point::new(px, 18.0));
-                b.line_to(Point::new(px - 7.0, 11.0));
-                b.close();
-            }), ACCENT);
-        }
-        vec![f.into_geometry()]
     }
 
-    fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: Cursor) -> mouse::Interaction {
-        match &state.drag {
-            Some(Drag::Move { .. }) => return mouse::Interaction::Grabbing,
-            Some(Drag::Trim { .. }) => return mouse::Interaction::ResizingHorizontally,
-            _ => {}
-        }
-        let Some(p) = cursor.position_in(bounds) else { return mouse::Interaction::default() };
-        if p.y < RULER && p.x > HEADER {
-            return mouse::Interaction::Text;
-        }
-        if p.x < HEADER {
-            return if p.x > HEADER - 8.0 - 72.0 { mouse::Interaction::Pointer } else { mouse::Interaction::default() };
-        }
-        match self.clip_at(p) {
-            Some((_, r)) if p.x - r.x < EDGE || r.x + r.width - p.x < EDGE => mouse::Interaction::ResizingHorizontally,
-            Some(_) => mouse::Interaction::Grab,
-            None => mouse::Interaction::default(),
-        }
-    }
-}
-
-impl Timeline<'_> {
     #[allow(clippy::too_many_arguments)]
     fn draw_clip(&self, f: &mut Frame, c: &Clip, row: &Row, r: Rectangle, selected: bool, ghost: bool, w: f32) {
         let media = c.media_id.as_deref().and_then(|id| self.ed.p.media(id));

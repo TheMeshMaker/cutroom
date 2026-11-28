@@ -45,7 +45,18 @@ const host = {
 const media = createMedia(host);
 const python = createPython(host, media);
 const exporter = createExporter(host);
-const spaces = { model, ops, render, captions, transcript, catalog, capcut, analysis, media, python, exporter, flows: createFlows(host, media, python, exporter) };
+// One edit from the app in one trip into the engine: ops.<name>(project, ...rest),
+// then the main-track magnet. Returns the op's extras (ids, clip…) with the settled project.
+const apply = {
+  op(name, project, ...rest) {
+    const f = ops[name];
+    if (typeof f !== "function") throw new Error(`No engine function ops.${name}`);
+    const r = f(project, ...rest);
+    const plain = Array.isArray(r?.clips);
+    return { ...(plain ? {} : r), project: ops.settle(plain ? r : r.project) };
+  },
+};
+const spaces = { model, ops, render, captions, transcript, catalog, capcut, analysis, media, python, exporter, apply, flows: createFlows(host, media, python, exporter) };
 const signal = { get aborted() { return __cancelled(); }, addEventListener() {}, removeEventListener() {} };
 
 globalThis.cut = {

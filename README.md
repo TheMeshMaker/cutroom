@@ -13,6 +13,11 @@ right (Video, Text, Audio, Speed, Animation, Color, or Project when nothing is
 selected). The timeline at the bottom has a magnetic main track, CapCut's tool
 row and its shortcuts. The app always opens on the **Projects** home.
 
+**Easy to find things.** A menu bar (File, Edit, Clip, View, Help) lists every
+action with its shortcut, F1 (or ?) shows all shortcuts, the status bar says
+what you can do right now, and rarely used property groups (Crop, Mask, Curve…)
+start folded with a Reset link. The look is quiet charcoal with one blue accent.
+
 **What's inside:**
 
 - **Editing:** split, delete left/right of the playhead (Q/W), ripple delete,
@@ -93,6 +98,8 @@ string is missing.
 Handy flags for checks: `cutroom --project=<file> --lang=ar
 --do=a-filters,select,color --shot=out.png` opens off-screen, runs the steps
 and saves a screenshot; `cutroom --selftest=<media>` tests the embedded engine.
+`CUTROOM_PROFILE=1` prints every update, view or timeline draw slower than
+8 ms, and `--do=bench` times 20 property edits.
 
 ## Use it with Claude (MCP)
 
@@ -123,6 +130,7 @@ finding, CapCut import, frame rendering and export.
 | Ctrl + / Ctrl − / Shift+Z | Zoom in / out / fit timeline |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+I / Ctrl+E | Import / export |
+| F1 or ? | Keyboard shortcuts |
 
 ## Project format
 

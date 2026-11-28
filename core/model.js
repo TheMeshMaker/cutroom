@@ -53,8 +53,9 @@ export const DEFAULT_CURVE = [
 
 // Fill defaults and drop malformed entries. Used on every load so a project
 // edited by hand or by an agent is always safe to render.
-export function normalizeProject(input) {
-  const p = structuredClone(input ?? {});
+export function normalizeProject(input, { owned = false } = {}) {
+  // `owned`: the caller passes a fresh copy it won't touch again (edits), so skip copying it twice.
+  const p = owned ? (input ?? {}) : structuredClone(input ?? {});
   p.format = FORMAT;
   p.revision = Number.isFinite(p.revision) ? p.revision : 0;
   p.name = typeof p.name === "string" && p.name ? p.name : "Untitled";

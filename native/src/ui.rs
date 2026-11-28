@@ -85,6 +85,140 @@ fn size_menu<'a>(app: &App) -> Element<'a, Message> {
     .into()
 }
 
+const MENUS: [&str; 5] = ["File", "Edit", "Clip", "View", "Help"];
+const MENU_W: f32 = 74.0;
+const MENU_LEFT: f32 = 10.0 + 34.0;
+
+/// The actions of one menu: (label, shortcut, message or None when not possible now).
+fn menu_items(ed: &Editor, name: &str) -> Vec<(&'static str, &'static str, Option<Message>)> {
+    let target = ed.targets().first().cloned();
+    let has = |m: Message| target.as_ref().map(|_| m);
+    let clip = target.as_deref().map(|id| ed.clip_json(id));
+    let free = ed.busy.is_none();
+    match name {
+        "File" => vec![
+            ("Projects", "", Some(Message::Home)),
+            ("Import media…", "Ctrl+I", Some(Message::Import)),
+            ("Export video…", "Ctrl+E", Some(Message::Export(ExportMsg::Open))),
+            ("Save captions as .srt", "", Some(Message::Pick("save-srt"))),
+        ],
+        "Edit" => vec![
+            ("Undo", "Ctrl+Z", ed.can_undo().then_some(Message::Undo)),
+            ("Redo", "Ctrl+Y", ed.can_redo().then_some(Message::Redo)),
+            ("Copy", "Ctrl+C", has(Message::Copy)),
+            ("Paste", "Ctrl+V", (!ed.clipboard.is_empty()).then_some(Message::Paste(None))),
+            ("Duplicate", "Ctrl+D", has(Message::Duplicate)),
+            ("Select all", "Ctrl+A", (!ed.p.clips.is_empty()).then_some(Message::SelectAll)),
+            ("Delete", "Del", (!ed.selection.is_empty()).then_some(Message::Delete(false))),
+            ("Ripple delete", "Shift+Del", (!ed.selection.is_empty()).then_some(Message::Delete(true))),
+            ("Copy attributes", "Ctrl+Alt+C", has(Message::CopyLook)),
+            ("Paste attributes", "Ctrl+Alt+V", ed.look_clipboard.as_ref().and(target.as_ref()).map(|_| Message::PasteLook)),
+        ],
+        "Clip" => vec![
+            ("Split", "Ctrl+B", (!ed.p.clips.is_empty()).then_some(Message::Split)),
+            ("Delete left", "Q", has(Message::DeleteSide(true))),
+            ("Delete right", "W", has(Message::DeleteSide(false))),
+            ("Freeze frame", "", target.clone().filter(|_| free).map(|id| Message::Flow("freeze", vec![json!(id), json!(ed.playhead), json!({ "duration": 3 })], "Making a freeze frame…"))),
+            ("Reverse", "", target.clone().filter(|_| free).map(|id| Message::Flow("reverse", vec![json!(id), json!({})], "Reversing the clip…"))),
+            ("Mirror", "", target.clone().zip(clip).map(|(id, c)| Message::SetClip(id, json!({ "flipH": c["flipH"] != true }), "flip"))),
+            ("Add marker", "M", Some(Message::Marker(ed.playhead))),
+            ("Extract audio to its own track", "", target.clone().map(|id| Message::Op("extractAudio", vec![json!(id)], None))),
+            ("Separate voice, game & music", "", has(Message::Audio(AudioTool::Stems))),
+            ("Remove music", "", has(Message::Audio(AudioTool::NoMusic))),
+            ("Split recorded tracks (OBS)", "", has(Message::Audio(AudioTool::Tracks))),
+            ("Mark the beats", "", target.clone().filter(|_| free).map(|id| Message::Flow("beats", vec![json!(id), json!({})], "Finding the beats…"))),
+        ],
+        "View" => vec![
+            ("Zoom in", "Ctrl+=", Some(Message::Zoom(1.4))),
+            ("Zoom out", "Ctrl+-", Some(Message::Zoom(1.0 / 1.4))),
+            ("Fit timeline", "Shift+Z", Some(Message::Fit)),
+            ("Main track magnet", "", Some(Message::Magnet(!ed.p.settings.magnet))),
+        ],
+        _ => vec![("Keyboard shortcuts", "F1", Some(Message::Shortcuts(true)))],
+    }
+}
+
+fn menu_list<'a>(app: &'a App, ed: &'a Editor, name: &str) -> Element<'a, Message> {
+    let lang = app.lang;
+    let rows: Vec<Element<Message>> = menu_items(ed, name)
+        .into_iter()
+        .map(|(label, keys, msg)| {
+            let line = dir_row(lang, vec![container(text(t(lang, label)).size(13)).width(Fill).align_x(if lang.rtl() { Horizontal::Right } else { Horizontal::Left }).into(), text(keys).size(12).color(theme::MUTED).into()]).spacing(18);
+            let on = msg.is_some();
+            button(line)
+                .width(Fill)
+                .padding([6, 10])
+                .style(theme::btn(Btn::Item))
+                .on_press_maybe(msg.map(|m| Message::MenuPick(Box::new(m))))
+                .style(move |th, st| {
+                    let mut s = theme::btn(Btn::Item)(th, st);
+                    if !on {
+                        s.text_color = theme::alpha(theme::MUTED, 0.6);
+                    }
+                    s
+                })
+                .into()
+        })
+        .collect();
+    container(Column::with_children(rows).spacing(1)).width(280).padding(5).style(theme::menu).into()
+}
+
+/// Help ▸ Keyboard shortcuts (also F1 or ?).
+fn shortcut_sheet<'a>(app: &'a App) -> Element<'a, Message> {
+    let lang = app.lang;
+    let side = if lang.rtl() { Horizontal::Right } else { Horizontal::Left };
+    let keys: [(&str, &str); 16] = [
+        ("Space", "Play / pause"),
+        ("Ctrl+B", "Split"),
+        ("Q / W", "Delete left / right of the playhead"),
+        ("Del / Shift+Del", "Delete / ripple delete"),
+        ("Ctrl+C / Ctrl+V", "Copy / paste"),
+        ("Ctrl+D", "Duplicate"),
+        ("Ctrl+A", "Select all"),
+        ("Ctrl+Alt+C / V", "Copy / paste attributes"),
+        ("M", "Add marker"),
+        ("← / →", "Step one frame (Shift: one second)"),
+        ("Home / End", "Go to start / end"),
+        ("Ctrl+= / Ctrl+-", "Zoom in / out"),
+        ("Shift+Z", "Fit timeline"),
+        ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+        ("Ctrl+I / Ctrl+E", "Import / export"),
+        ("F1 / ?", "Keyboard shortcuts"),
+    ];
+    let rows: Vec<Element<Message>> = keys
+        .into_iter()
+        .map(|(k, what)| dir_row(lang, vec![container(text(k).size(12).font(Font::MONOSPACE).color(theme::ACCENT)).width(170).align_x(side).into(), container(text(t(lang, what)).size(13)).width(Fill).align_x(side).into()]).spacing(12).into())
+        .collect();
+    let line = |s: iced::widget::Text<'a>| container(s).width(Fill).align_x(side);
+    container(column![line(text(t(lang, "Keyboard shortcuts")).size(18)), Column::with_children(rows).spacing(8), line(text(t(lang, "Shortcuts follow the key's position, so they work with any keyboard layout.")).size(11).color(theme::MUTED))].spacing(16).width(520))
+        .padding(24)
+        .style(theme::dialog)
+        .into()
+}
+
+/// The bottom line: what you can do right now, and how the preview is doing.
+fn status_bar<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
+    let lang = app.lang;
+    let hint = if ed.p.clips.is_empty() {
+        t(lang, "Import media, then drag it here or press + on a media card").to_string()
+    } else if ed.playback.is_some() {
+        t(lang, "Playing. Space pauses.").to_string()
+    } else if !ed.selection.is_empty() {
+        crate::i18n::fill(t(lang, "{0} selected. Ctrl+B splits, Del deletes, Ctrl+D duplicates."), &[ed.selection.len().to_string()])
+    } else {
+        t(lang, "Click a clip to edit it. Space plays, Ctrl+B splits at the playhead, F1 lists every shortcut.").to_string()
+    };
+    let mut right = format!("{} {}", ed.p.clips.len(), t(lang, "Clips"));
+    if let Some(ms) = ed.render_ms {
+        right = format!("{} · {right}", crate::i18n::fill(t(lang, "Preview frame {0} ms"), &[format!("{ms:.0}")]));
+    }
+    container(dir_row(lang, vec![container(text(hint).size(11).color(theme::TEXT2)).width(Fill).align_x(if lang.rtl() { Horizontal::Right } else { Horizontal::Left }).into(), text(right).size(11).color(theme::MUTED).into()]).spacing(16).align_y(iced::Center))
+        .padding([3, 12])
+        .width(Fill)
+        .style(theme::bar)
+        .into()
+}
+
 /// The language menu (top right): every language by its own name.
 fn language_menu<'a>(lang: Lang) -> Element<'a, Message> {
     row![
@@ -186,8 +320,18 @@ fn editor<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
     let lang = app.lang;
     let body = dir_row(lang, vec![assets::panel(app, ed), player(app, ed), details::panel(app, ed)]).spacing(6).height(Length::FillPortion(56));
     let tl = container(column![timeline_bar(ed), timeline::canvas(ed)]).width(Fill).height(Length::FillPortion(44)).style(theme::panel);
-    let main = column![top_bar(app, ed), container(column![body, tl].spacing(6)).padding([4, 6]).height(Fill)];
+    let main = column![top_bar(app, ed), container(column![body, tl].spacing(6)).padding([4, 6]).height(Fill), status_bar(app, ed)];
     let mut layers: Vec<Element<Message>> = vec![main.into()];
+    if let Some(name) = ed.open_menu {
+        layers.push(mouse_area(container(space()).width(Fill).height(Fill)).on_press(Message::OpenMenu(None)).on_right_press(Message::OpenMenu(None)).into());
+        let i = MENUS.iter().position(|m| *m == name).unwrap_or(0) as f32;
+        let x = MENU_LEFT + i * MENU_W;
+        let x = if app.lang.rtl() { (app.window.width - x - 280.0).max(4.0) } else { x };
+        layers.push(pin(menu_list(app, ed, name)).x(x).y(44.0).into());
+    }
+    if ed.shortcuts {
+        layers.push(opaque(mouse_area(container(center(shortcut_sheet(app))).width(Fill).height(Fill).style(theme::overlay)).on_press(Message::Shortcuts(false))));
+    }
     if let Some(menu) = &ed.menu {
         layers.push(mouse_area(container(space()).width(Fill).height(Fill)).on_press(Message::CloseMenu).on_right_press(Message::CloseMenu).into());
         let x = menu.x.min(app.window.width - 250.0).max(4.0);
@@ -211,13 +355,15 @@ fn editor<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
 fn top_bar<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
     let lang = app.lang;
     let saving = if ed.dirty { t(lang, "Saving…") } else { t(lang, "Saved") };
-    let left = row![
-        tool("\u{E80F}", t(lang, "Projects"), Message::Home),
-        button(icon("\u{E7A7}")).padding([6, 9]).style(theme::btn(Btn::Ghost)).on_press_maybe(ed.can_undo().then_some(Message::Undo)),
-        button(icon("\u{E7A6}")).padding([6, 9]).style(theme::btn(Btn::Ghost)).on_press_maybe(ed.can_redo().then_some(Message::Redo)),
-    ]
-    .spacing(2)
-    .align_y(iced::Center);
+    // A menu bar: every action in one place, each with its shortcut.
+    let mut left = vec![tool("\u{E80F}", t(lang, "Projects"), Message::Home)];
+    for name in MENUS {
+        let open = ed.open_menu == Some(name);
+        left.push(button(container(text(t(lang, name)).size(13)).center_x(Fill)).width(MENU_W).padding([6, 4]).style(theme::btn(Btn::Tab(open))).on_press(Message::OpenMenu(Some(name))).into());
+    }
+    left.push(button(icon("\u{E7A7}")).padding([6, 9]).style(theme::btn(Btn::Ghost)).on_press_maybe(ed.can_undo().then_some(Message::Undo)).into());
+    left.push(button(icon("\u{E7A6}")).padding([6, 9]).style(theme::btn(Btn::Ghost)).on_press_maybe(ed.can_redo().then_some(Message::Redo)).into());
+    let left = dir_row(lang, left).spacing(2).align_y(iced::Center);
     let title = row![
         text_input(t(lang, "Untitled"), &ed.p.name).on_input(Message::Rename).width(300).size(14).padding([5, 9]).style(theme::input).align_x(iced::Center),
         text(format!("● {saving}")).size(11).color(if ed.dirty { theme::AMBER } else { theme::MUTED }),
@@ -249,7 +395,7 @@ fn player<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
         None => center(text(t(lang, "Preparing preview…")).color(theme::MUTED).size(13)).into(),
     };
     let fps = ed.p.canvas.fps;
-    let playing = ed.playback.is_some();
+    let playing = ed.playback.is_some() || ed.starting_play.is_some();
     let transport = row![
         container(row![text(timecode(ed.playhead, fps)).size(12).color(theme::ACCENT).font(Font::MONOSPACE), text(format!(" / {}", timecode(ed.p.duration(), fps))).size(12).color(theme::MUTED).font(Font::MONOSPACE)]).padding([4, 9]).style(theme::pill),
         space::horizontal(),

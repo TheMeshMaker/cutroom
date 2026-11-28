@@ -24,7 +24,7 @@ function edit(p, fn) {
   const next = structuredClone(p);
   fn(next);
   next.revision = (p.revision ?? 0) + 1;
-  return normalizeProject(next);
+  return normalizeProject(next, { owned: true });
 }
 
 function requireClip(p, id) {
@@ -274,6 +274,21 @@ export function splitAt(p, time, { trackIds } = {}) {
   return project;
 }
 
+// Split every listed clip that spans `time` (Ctrl+B with a selection).
+export function splitClips(p, ids, time) {
+  let project = p;
+  for (const id of ids) {
+    const c = clipById(project, id);
+    if (c && c.start < time - EPS && clipEnd(c) > time + EPS) project = splitClip(project, id, time).project;
+  }
+  return project;
+}
+
+// The same properties on several clips (paste attributes).
+export function setClips(p, ids, patch) {
+  return ids.reduce((project, id) => setClip(project, id, patch), p);
+}
+
 // CapCut's Q / W: remove the part of each clip left (or right) of `time`.
 export function trimToTime(p, ids, time, side, { ripple = false } = {}) {
   let project = p;
@@ -428,14 +443,20 @@ export function duplicateClips(p, ids, at) {
   const list = ids.map((id) => requireClip(p, id)).sort((a, b) => a.start - b.start);
   if (!list.length) return { project: p, ids: [] };
   const first = list[0].start;
+  // One edit for all copies (one copy-and-check of the project instead of one per clip).
   let project = p;
-  const copies = [];
+  const placed = [];
   for (const c of list) {
-    const r = duplicateClip(project, c.id, Math.max(0, at + c.start - first));
-    project = r.project;
-    copies.push(r.clip.id);
+    const start = Math.max(0, at + c.start - first);
+    const len = clipLength(c);
+    const kind = trackById(project, c.trackId).kind;
+    const free = (t) => !overlaps(project, t.id, start, start + len) && !placed.some((q) => q.trackId === t.id && q.start < start + len - EPS && q.start + clipLength(q) > start + EPS);
+    let track = [trackById(project, c.trackId), ...project.tracks.filter((t) => t.kind === kind)].find(free);
+    if (!track) ({ project, track } = addTrack(project, kind));
+    placed.push({ ...structuredClone(c), id: uid("c"), trackId: track.id, start, transition: null });
   }
-  return { project, ids: copies };
+  project = edit(project, (n) => n.clips.push(...placed));
+  return { project, ids: placed.map((c) => c.id) };
 }
 
 // Detach a video clip's sound onto an audio track (and mute the video clip).

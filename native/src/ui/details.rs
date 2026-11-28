@@ -2,11 +2,11 @@
 //! (video, text, audio, speed, animation, color), or the project's settings
 //! when nothing is selected.
 
-use iced::widget::{button, canvas, column, container, pick_list, progress_bar, scrollable, slider, text, text_editor, toggler, Column};
+use iced::widget::{button, canvas, column, container, pick_list, progress_bar, row, scrollable, slider, text, text_editor, toggler, Column};
 use iced::{Element, Fill, Padding};
 use serde_json::{json, Value};
 
-use super::{btn, dir_row, format_duration, heading, labeled_slider, note};
+use super::{btn, dir_row, format_duration, labeled_slider, note};
 use crate::color;
 use crate::editor::{Editor, Panel};
 use crate::i18n::{t, tr, Lang};
@@ -39,7 +39,7 @@ pub fn panel<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
                 Panel::Audio => audio(app, ed, c, cj),
                 Panel::Speed => speed(app, ed, c),
                 Panel::Animation => animation(app, ed, c, cj),
-                Panel::Color => color(app, c, cj),
+                Panel::Color => color(app, ed, c, cj),
                 Panel::Project => project(app, ed),
             }
         }
@@ -70,12 +70,29 @@ fn swatches<'a>(lang: Lang, current: &str, msg: impl Fn(String) -> Message + 'a)
     dir_row(lang, COLORS.iter().map(|&c| button(text("")).width(24).height(24).style(theme::swatch(theme::hex(c), current.starts_with(c))).on_press(msg(c.to_string())).into()).collect()).spacing(6).into()
 }
 
-fn section<'a>(lang: Lang, title: &'a str, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    let mut col = Column::new().spacing(10).push(heading(title, lang));
-    for i in items {
-        col = col.push(i);
+/// Sections that start folded (the less common tools), so the panel isn't a wall of controls.
+const FOLDED: [&str; 16] = [
+    "Crop", "Mask", "Remove background", "Stabilize", "Clean up", "Color label", "Color wheels", "Curve", "Voice effects", "Outline", "Background", "Shadow", "Read aloud", "Canvas background", "Loudness on export", "Interface size",
+];
+
+/// A titled group of controls: click the title to fold it; `reset` adds a Reset link.
+fn section<'a>(ed: &Editor, lang: Lang, key: &'static str, reset: Option<Message>, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    let open = FOLDED.contains(&key) == ed.toggled.contains(key);
+    let title = button(row![super::icon(if open { "\u{E96E}" } else if lang.rtl() { "\u{E96F}" } else { "\u{E970}" }).size(10).color(theme::MUTED), text(t(lang, key).to_uppercase()).size(11).color(theme::TEXT2)].spacing(6).align_y(iced::Center))
+        .padding([3, 0])
+        .style(theme::btn(Btn::Ghost))
+        .on_press(Message::ToggleSection(key));
+    let mut head: Vec<Element<'a, Message>> = vec![title.into(), iced::widget::space::horizontal().into()];
+    if let Some(m) = reset.filter(|_| open) {
+        head.push(button(text(t(lang, "Reset")).size(11).color(theme::ACCENT)).padding([2, 4]).style(theme::btn(Btn::Ghost)).on_press(m).into());
     }
-    container(col).padding(Padding { bottom: 8.0, ..Padding::ZERO }).into()
+    let mut col = Column::new().spacing(10).push(dir_row(lang, head).align_y(iced::Center));
+    if open {
+        for i in items {
+            col = col.push(i);
+        }
+    }
+    container(col).padding(Padding { bottom: 6.0, ..Padding::ZERO }).into()
 }
 
 /// The clip's position/scale at the playhead, following its keyframes.
@@ -160,7 +177,7 @@ fn video<'a>(lang: Lang, ed: &'a Editor, c: Clip, cj: &'a Value) -> Element<'a, 
     )
     .spacing(6);
     column![
-        section(lang, t(lang, "Position & size"), vec![
+        section(ed, lang, "Position & size", None, vec![
             labeled_slider(lang, t(lang, "Scale"), scale, 0.1..=4.0, 0.01, format!("{:.0}%", scale * 100.0), set("scale")),
             labeled_slider(lang, t(lang, "Position X"), x, -1.0..=1.0, 0.005, format!("{:.0}%", x * 100.0), set("x")),
             labeled_slider(lang, t(lang, "Position Y"), y, -1.0..=1.0, 0.005, format!("{:.0}%", y * 100.0), set("y")),
@@ -174,15 +191,15 @@ fn video<'a>(lang: Lang, ed: &'a Editor, c: Clip, cj: &'a Value) -> Element<'a, 
                 btn("", t(lang, "Reset"), Btn::Ghost, Some(Message::SetClip(i5.clone(), json!({ "transform": { "scale": 1, "x": 0, "y": 0, "rotation": 0 }, "opacity": 1, "flipH": false, "flipV": false }), "reset"))).into(),
             ]).spacing(4).into(),
         ]),
-        section(lang, t(lang, "Crop"), vec![crop("l", "Left"), crop("t", "Top"), crop("r", "Right"), crop("b", "Bottom")]),
-        section(lang, t(lang, "Mask"), mask_items(lang, &id, &cj["mask"])),
-        section(lang, t(lang, "Remove background"), chroma_items),
-        section(lang, t(lang, "Stabilize"), stab),
-        section(lang, t(lang, "Clean up"), vec![labeled_slider(lang, t(lang, "Video denoise"), denoise, 0.0..=100.0, 1.0, format!("{denoise:.0}"), {
+        section(ed, lang, "Crop", Some(Message::SetClip(id.clone(), json!({ "crop": { "l": 0, "t": 0, "r": 0, "b": 0 } }), "crop")), vec![crop("l", "Left"), crop("t", "Top"), crop("r", "Right"), crop("b", "Bottom")]),
+        section(ed, lang, "Mask", Some(Message::SetClip(id.clone(), json!({ "mask": null }), "mask")), mask_items(lang, &id, &cj["mask"])),
+        section(ed, lang, "Remove background", None, chroma_items),
+        section(ed, lang, "Stabilize", None, stab),
+        section(ed, lang, "Clean up", None, vec![labeled_slider(lang, t(lang, "Video denoise"), denoise, 0.0..=100.0, 1.0, format!("{denoise:.0}"), {
             let id = id.clone();
             move |v| Message::SetClip(id.clone(), json!({ "videoDenoise": v }), "vdenoise")
         })]),
-        section(lang, t(lang, "Color label"), vec![label_row.into()]),
+        section(ed, lang, "Color label", None, vec![label_row.into()]),
     ]
     .spacing(8)
     .into()
@@ -261,22 +278,22 @@ fn text_tab<'a>(app: &'a App, ed: &'a Editor, c: Clip, cj: &'a Value) -> Element
         bg_items.push(swatches(lang, bg, move |c| f7(json!(format!("{c}{}", bg.get(7..9).unwrap_or("ff"))))));
     }
     column![
-        section(lang, t(lang, "Text"), vec![box_]),
-        section(lang, t(lang, "Styles"), vec![presets]),
-        section(lang, t(lang, "Font"), vec![
+        section(ed, lang, "Text", None, vec![box_]),
+        section(ed, lang, "Styles", None, vec![presets]),
+        section(ed, lang, "Font", None, vec![
             fonts.into(),
             labeled_slider(lang, t(lang, "Size"), size, 12.0..=300.0, 1.0, format!("{size:.0}"), move |v| f2(json!(v.round()))),
             swatches(lang, st["color"].as_str().unwrap_or("#ffffff"), move |c| f3(json!(c))),
             toggle(lang, t(lang, "Bold"), st["bold"] == true, move |on| f4(json!(on))),
             aligns,
         ]),
-        section(lang, t(lang, "Outline"), vec![
+        section(ed, lang, "Outline", None, vec![
             labeled_slider(lang, t(lang, "Width"), stroke, 0.0..=20.0, 1.0, format!("{stroke:.0}"), move |v| f5(json!(v.round()))),
             swatches(lang, st["strokeColor"].as_str().unwrap_or("#000000"), move |c| f6(json!(c))),
         ]),
-        section(lang, t(lang, "Background"), bg_items),
-        section(lang, t(lang, "Shadow"), vec![toggle(lang, t(lang, "Drop shadow"), st["shadow"] == true, move |on| f8(json!(on)))]),
-        section(lang, t(lang, "Read aloud"), read_aloud(app, ed, &c)),
+        section(ed, lang, "Background", None, bg_items),
+        section(ed, lang, "Shadow", None, vec![toggle(lang, t(lang, "Drop shadow"), st["shadow"] == true, move |on| f8(json!(on)))]),
+        section(ed, lang, "Read aloud", None, read_aloud(app, ed, &c)),
         video_basics(lang, ed, &c, cj),
     ]
     .spacing(8)
@@ -307,7 +324,7 @@ fn video_basics<'a>(lang: Lang, ed: &Editor, c: &Clip, cj: &Value) -> Element<'a
         let id = c.id.clone();
         move |v: f64| Message::SetClip(id.clone(), json!({ "transform": { field: v } }), field)
     };
-    section(lang, t(lang, "Position & size"), vec![
+    section(ed, lang, "Position & size", None, vec![
         labeled_slider(lang, t(lang, "Scale"), scale, 0.1..=4.0, 0.01, format!("{:.0}%", scale * 100.0), set("scale")),
         labeled_slider(lang, t(lang, "Position X"), x, -1.0..=1.0, 0.005, format!("{:.0}%", x * 100.0), set("x")),
         labeled_slider(lang, t(lang, "Position Y"), y, -1.0..=1.0, 0.005, format!("{:.0}%", y * 100.0), set("y")),
@@ -348,20 +365,20 @@ fn audio<'a>(app: &'a App, ed: &'a Editor, c: Clip, cj: &'a Value) -> Element<'a
         .into(),
     };
     column![
-        section(lang, t(lang, "Sound"), vec![
+        section(ed, lang, "Sound", None, vec![
             labeled_slider(lang, t(lang, "Volume"), c.volume, 0.0..=4.0, 0.01, format!("{:.0}%", c.volume * 100.0), move |v| Message::SetClip(v1.clone(), json!({ "volume": v }), "volume")),
             labeled_slider(lang, t(lang, "Fade in"), c.fade_in, 0.0..=5.0, 0.05, format!("{:.2}s", c.fade_in), move |v| Message::SetClip(v2.clone(), json!({ "fadeIn": v }), "fadeIn")),
             labeled_slider(lang, t(lang, "Fade out"), c.fade_out, 0.0..=5.0, 0.05, format!("{:.2}s", c.fade_out), move |v| Message::SetClip(v3.clone(), json!({ "fadeOut": v }), "fadeOut")),
             btn(if c.muted { "\u{E767}" } else { "\u{E74F}" }, t(lang, if c.muted { "Unmute clip" } else { "Mute clip" }), Btn::Normal, Some(Message::SetClip(id.clone(), json!({ "muted": !c.muted }), "mute"))).into(),
         ]),
-        section(lang, t(lang, "Enhance"), vec![
+        section(ed, lang, "Enhance", None, vec![
             toggle(lang, t(lang, "Enhance voice"), a["enhance"] == true, move |on| s2(json!(on))),
             toggle(lang, t(lang, "Normalize loudness"), a["normalize"] == true, move |on| s3(json!(on))),
             labeled_slider(lang, t(lang, "Reduce noise"), denoise, 0.0..=100.0, 1.0, format!("{denoise:.0}"), move |v| s1(json!(v))),
             labeled_slider(lang, t(lang, "Pitch"), pitch, -12.0..=12.0, 1.0, format!("{pitch:+.0}"), move |v| s4(json!(v))),
         ]),
-        section(lang, t(lang, "Voice effects"), vec![chips(lang, voices)]),
-        section(lang, t(lang, "Audio tools"), vec![note(t(lang, "Runs on your PC with AI models; nothing is uploaded.")), tools]),
+        section(ed, lang, "Voice effects", None, vec![chips(lang, voices)]),
+        section(ed, lang, "Audio tools", None, vec![note(t(lang, "Runs on your PC with AI models; nothing is uploaded.")), tools]),
     ]
     .spacing(8)
     .into()
@@ -380,9 +397,9 @@ fn speed<'a>(app: &'a App, ed: &'a Editor, c: Clip) -> Element<'a, Message> {
     let ramps: Vec<Element<Message>> = app.catalog.ramps.iter().map(|(key, label)| btn("\u{E9D9}", tr(lang, label), Btn::Normal, Some(Message::Op("speedRamp", vec![json!(id), json!(key)], None))).width(Fill).into()).collect();
     let busy = ed.busy.is_some();
     column![
-        section(lang, t(lang, "Normal speed"), vec![slider, presets, text(format!("{} {}", t(lang, "Length"), format_duration(c.len()))).size(11).color(theme::MUTED).into()]),
-        section(lang, t(lang, "Speed curves"), ramps),
-        section(lang, t(lang, "Time"), vec![
+        section(ed, lang, "Normal speed", None, vec![slider, presets, text(format!("{} {}", t(lang, "Length"), format_duration(c.len()))).size(11).color(theme::MUTED).into()]),
+        section(ed, lang, "Speed curves", None, ramps),
+        section(ed, lang, "Time", None, vec![
             btn("\u{E72C}", t(lang, "Reverse (play backwards)"), Btn::Normal, (!busy).then(|| Message::Flow("reverse", vec![json!(id), json!({})], "Reversing the clip…"))).width(Fill).into(),
             btn("\u{E722}", t(lang, "Freeze frame at the playhead"), Btn::Normal, (!busy).then(|| Message::Flow("freeze", vec![json!(id), json!(ed.playhead), json!({ "duration": 3 })], "Making a freeze frame…"))).width(Fill).into(),
         ]),
@@ -419,12 +436,12 @@ fn animation<'a>(app: &'a App, ed: &'a Editor, c: Clip, cj: &'a Value) -> Elemen
         }
         None => trans.push(note(t(lang, "Add one from Transitions in the left panel."))),
     }
-    column![section(lang, t(lang, "Animation"), anim), section(lang, t(lang, "Transition into this clip"), trans)].spacing(8).into()
+    column![section(ed, lang, "Animation", None, anim), section(ed, lang, "Transition into this clip", None, trans)].spacing(8).into()
 }
 
 // ---- color
 
-fn color<'a>(app: &'a App, c: Clip, cj: &'a Value) -> Element<'a, Message> {
+fn color<'a>(app: &'a App, ed: &'a Editor, c: Clip, cj: &'a Value) -> Element<'a, Message> {
     let lang = app.lang;
     let id = c.id.clone();
     let mut look = vec![];
@@ -499,11 +516,11 @@ fn color<'a>(app: &'a App, c: Clip, cj: &'a Value) -> Element<'a, Message> {
         dir_row(lang, vec![note(t(lang, "Click to add a point, drag to move, right-click to remove.")), btn("", t(lang, "Reset"), Btn::Ghost, Some(Message::SetClip(id.clone(), json!({ "color": { "curve": [[0, 0], [1, 1]] } }), "curve-reset"))).into()]).align_y(iced::Center).into(),
     ];
     column![
-        section(lang, t(lang, "Filter"), look),
-        section(lang, t(lang, "Adjust"), adjust_items),
-        section(lang, t(lang, "Color wheels"), wheels),
-        section(lang, t(lang, "Curve"), curve),
-        section(lang, t(lang, "Effects"), fx),
+        section(ed, lang, "Filter", None, look),
+        section(ed, lang, "Adjust", None, adjust_items),
+        section(ed, lang, "Color wheels", None, wheels),
+        section(ed, lang, "Curve", None, curve),
+        section(ed, lang, "Effects", None, fx),
     ]
     .spacing(8)
     .into()
@@ -552,21 +569,21 @@ fn project<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
     );
     let fact = |k: &'static str, v: String| -> Element<'a, Message> { container(column![text(t(lang, k)).size(10).color(theme::MUTED), text(v).size(13)].spacing(2)).padding([8, 10]).width(Fill).style(theme::card).into() };
     column![
-        section(lang, t(lang, "Project"), vec![
+        section(ed, lang, "Project", None, vec![
             dir_row(lang, vec![fact("Canvas", format!("{}×{}", cv.width, cv.height)), fact("Frame rate", format!("{} fps", cv.fps))]).spacing(8).into(),
             dir_row(lang, vec![fact("Duration", format_duration(ed.p.duration())), fact("Clips", ed.p.clips.len().to_string())]).spacing(8).into(),
             note(t(lang, "Select a clip to edit it.")),
         ]),
-        section(lang, t(lang, "Aspect ratio"), vec![ratios]),
-        section(lang, t(lang, "Canvas background"), vec![
+        section(ed, lang, "Aspect ratio", None, vec![ratios]),
+        section(ed, lang, "Canvas background", None, vec![
             chips(lang, [(None, "Black"), (Some("blur"), "Blur"), (Some("#ffffff"), "White"), (Some("#1cd0db"), "Teal"), (Some("#ffd400"), "Yellow")].into_iter().map(|(v, l)| (t(lang, l).to_string(), ed.p.settings.background.as_deref() == v, Message::Op("setSettings", vec![json!({ "background": v })], None))).collect()),
             note(t(lang, "Fills the frame around footage that doesn't cover it, like a vertical video on a wide canvas.")),
         ]),
-        section(lang, t(lang, "Resolution"), vec![sizes]),
-        section(lang, t(lang, "Frame rate"), vec![fps]),
-        section(lang, t(lang, "Loudness on export"), vec![loudness]),
-        section(lang, t(lang, "Interface size"), vec![super::size_menu(app)]),
-        section(lang, t(lang, "Timeline"), vec![
+        section(ed, lang, "Resolution", None, vec![sizes]),
+        section(ed, lang, "Frame rate", None, vec![fps]),
+        section(ed, lang, "Loudness on export", None, vec![loudness]),
+        section(ed, lang, "Interface size", None, vec![super::size_menu(app)]),
+        section(ed, lang, "Timeline", None, vec![
             toggle(lang, t(lang, "Main track magnet"), ed.p.settings.magnet, Message::Magnet),
             btn("\u{E9A6}", t(lang, "Close all gaps"), Btn::Normal, Some(Message::Op("closeGaps", vec![], None))).width(Fill).into(),
         ]),

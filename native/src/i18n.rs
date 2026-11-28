@@ -26,7 +26,7 @@ pub const LANGUAGES: [Language; 9] = [
     Language { code: "pt", name: "Português", rtl: false, json: include_str!("../i18n/pt.json") },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Lang(usize);
 
 impl Lang {

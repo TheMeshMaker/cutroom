@@ -90,6 +90,8 @@ pub struct Editor {
     pub prep_busy: bool,
     pub still: Option<image::Handle>,
     pub still_wanted: u64,
+    /// Goes up on every project change (the timeline redraws its cached picture then).
+    pub revision: u64,
     pub still_seen: u64,
     pub still_busy: bool,
     pub playback: Option<Playback>,
@@ -111,6 +113,16 @@ pub struct Editor {
     pub looks_busy: bool,
     /// Playback stopped by an edit restarts here (so you see the change).
     pub resume: Option<f64>,
+    /// Play was pressed and its preview plans are being built (for this edit revision).
+    pub starting_play: Option<u64>,
+    /// The open menu of the menu bar (File, Edit…), if any.
+    pub open_menu: Option<&'static str>,
+    pub shortcuts: bool,
+    /// Property sections the user opened or closed (against their default).
+    pub toggled: std::collections::HashSet<&'static str>,
+    /// How long the last preview frame took to render (shown in the status bar).
+    pub still_started: Option<Instant>,
+    pub render_ms: Option<f64>,
     /// A clip's look (filter, adjust, effects, color, LUT, mask, green screen) for Paste attributes.
     pub look_clipboard: Option<Value>,
 }
@@ -148,6 +160,7 @@ impl Editor {
             prep_busy: false,
             still: None,
             still_wanted: 1,
+            revision: 0,
             still_seen: 0,
             still_busy: false,
             playback: None,
@@ -165,6 +178,12 @@ impl Editor {
             looks: None,
             looks_busy: false,
             resume: None,
+            starting_play: None,
+            open_menu: None,
+            shortcuts: false,
+            toggled: Default::default(),
+            still_started: None,
+            render_ms: None,
             look_clipboard: None,
         }
     }
@@ -194,6 +213,7 @@ impl Editor {
             self.frame = None;
         }
         self.json = next;
+        self.revision += 1;
         self.p = serde_json::from_value(self.json.clone()).unwrap_or_default();
         self.selection.retain(|id| self.p.clips.iter().any(|c| &c.id == id));
         // Keep the playhead on the timeline, and drop the old picture when nothing is left.
@@ -215,10 +235,11 @@ impl Editor {
     /// Run `ops.<name>(project, ...rest)` and keep the result (settled for the
     /// main-track magnet). Returns the raw result for ops that report ids.
     pub fn op(&mut self, engine: &Engine, name: &str, rest: Vec<Value>, coalesce: Option<&str>) -> Result<Value, String> {
-        let mut args = vec![self.json.clone()];
+        let mut args = vec![json!(name), self.json.clone()];
         args.extend(rest);
-        let result = engine.call(&format!("ops.{name}"), &Value::Array(args), false)?;
-        let settled = engine.call("ops.settle", &json!([project_of(&result)]), false)?;
+        // The op and the magnet settle in one engine call (the project crosses over once).
+        let mut result = engine.call("apply.op", &Value::Array(args), false)?;
+        let settled = result["project"].take();
         self.commit(settled, coalesce);
         Ok(result)
     }

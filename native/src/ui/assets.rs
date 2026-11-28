@@ -27,12 +27,16 @@ const TABS: [(Asset, &str, &str); 9] = [
 
 pub fn panel<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
     let lang = app.lang;
+    let width = (app.window.width * 0.27).clamp(300.0, 450.0);
+    let tab_w = (width - 12.0) / TABS.len() as f32 - 2.0;
     let tabs = dir_row(
         lang,
         TABS.iter()
             .map(|&(a, code, label)| {
-                // Long names (other languages) are clipped to the tab instead of running into the next one.
-                button(column![icon(code).size(17), container(text(t(lang, label)).size(10).wrapping(text::Wrapping::None)).center_x(Fill).clip(true)].spacing(4).align_x(iced::Center).width(Fill))
+                // Long names shrink to fit the tab (about 0.55 em per letter); anything left over is clipped.
+                let name = t(lang, label);
+                let size = (tab_w / (name.chars().count() as f32 * 0.55)).clamp(8.0, 10.0);
+                button(column![icon(code).size(17), container(text(name).size(size).wrapping(text::Wrapping::None)).center_x(Fill).clip(true)].spacing(4).align_x(iced::Center).width(Fill))
                     .width(Fill)
                     .padding([7, 0])
                     .style(theme::btn(Btn::Tab(ed.asset == a)))
@@ -54,7 +58,7 @@ pub fn panel<'a>(app: &'a App, ed: &'a Editor) -> Element<'a, Message> {
         Asset::Stickers => stickers(app, ed),
     };
     container(column![container(tabs).padding([6, 6]).style(theme::bar), container(scrollable(container(body).padding([12, 14])).height(Fill)).height(Fill)])
-        .width((app.window.width * 0.27).clamp(300.0, 450.0))
+        .width(width)
         .height(Fill)
         .style(theme::panel)
         .into()
